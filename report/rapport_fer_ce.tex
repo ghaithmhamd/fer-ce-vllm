@@ -1,0 +1,549 @@
+\documentclass[11pt,a4paper]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{babel}
+\babelprovide[import,main]{french}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,shapes.geometric}
+\usepackage[hidelinks]{hyperref}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[ruled,vlined]{algorithm2e}
+\SetKwInput{KwIn}{Entrée}\renewcommand{\algorithmcfname}{Algorithme}
+
+\definecolor{ept}{RGB}{0,51,102}
+\definecolor{codebg}{RGB}{246,246,246}
+\lstset{basicstyle=\ttfamily\footnotesize,backgroundcolor=\color{codebg},frame=single,breaklines=true,
+        keywordstyle=\color{ept}\bfseries,commentstyle=\color{gray},language=Python,columns=fullflexible,
+        literate={é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {ê}{{\^e}}1 {ç}{{\c{c}}}1 {É}{{\'E}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ù}{{\`u}}1}
+\titleformat{\chapter}[hang]{\Huge\bfseries\color{ept}}{\thechapter}{0.6em}{}
+\titlespacing*{\chapter}{0pt}{-10pt}{18pt}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small FER-CE : Vision-LLM et émotions composées}
+\fancyhead[R]{\small \leftmark}
+\fancyfoot[C]{\thepage}
+\setlength{\headheight}{14pt}
+\setlength{\emergencystretch}{3em}
+\newcommand{\todo}[1]{\textcolor{red!70!black}{\textbf{[À compléter : #1]}}}
+
+\begin{document}
+
+% ---------------- page de titre ----------------
+\begin{titlepage}
+\centering
+\includegraphics[height=3cm]{img/ept_emblem.png}\\[0.4cm]
+{\large École Polytechnique de Tunisie --- Université de Carthage}\\[0.2cm]
+{\normalsize Laboratoire LIMTIC}\\[2.2cm]
+{\color{ept}\rule{\linewidth}{1pt}}\\[0.4cm]
+{\Huge\bfseries\color{ept} Vision-LLM pour la reconnaissance\\[0.2cm] faciale des émotions et des\\[0.2cm] expressions composées (FER-CE)}\\[0.4cm]
+{\color{ept}\rule{\linewidth}{1pt}}\\[0.6cm]
+{\Large Rapport scientifique --- Projet de vision par ordinateur (Sujet 2)}\\[2.4cm]
+\begin{tabular}{rl}
+\textbf{Réalisé par :} & Ghaith Mhamdi \\[0.15cm]
+\textbf{Encadrante :} & Mme Khaoula Bedoui \\[0.15cm]
+\textbf{Option :} & SISY \\
+\end{tabular}
+\vfill
+{\large Année universitaire 2026/2027}
+\end{titlepage}
+
+\pagenumbering{roman}
+\chapter*{Résumé}
+\addcontentsline{toc}{chapter}{Résumé}
+Les expressions faciales composées (\emph{happily surprised}, \emph{sadly angry}, \dots) mêlent les
+indices de deux émotions de base et reposent sur des combinaisons fines d'unités d'action (AU). Ce
+projet construit un pipeline complet de reconnaissance et d'explication de ces expressions sur le jeu
+RAF-CE. Il compare des modèles purement visuels (ResNet-50, ViT-B/16, Swin-T), CLIP (zéro-shot et
+sonde linéaire) et un Vision-LLM (Qwen2-VL-2B) utilisé en zéro-shot puis adapté par LoRA pour
+produire à la fois un label et une explication textuelle.
+Nous proposons un cadre de \emph{Causal Emotion Grounding} (CEG) qui exploite les annotations AU comme
+supervision partielle. Il combine trois termes : un terme d'ancrage, qui pousse la carte d'activation
+de la classe vraie dans les régions faciales des AU annotées ; un terme de prédiction des AU ; et un terme
+contrefactuel, qui exige que l'effacement de ces régions fasse baisser le score de la classe. Pour le
+Vision-LLM, CEG devient un protocole d'évaluation. Un score de fidélité vérifie que les régions citées
+dans l'explication sont celles dont l'occlusion fait chuter la probabilité de la réponse du modèle.
+L'évaluation utilise l'exactitude, le F1 macro, la matrice de confusion, BLEU-4 et ROUGE-L, le rappel des
+indices faciaux, l'énergie de la carte dans les régions AU, le \emph{pointing game} et la fidélité.
+
+\medskip\noindent\textbf{Mots-clés :} reconnaissance d'expressions faciales, expressions composées, unités
+d'action, Vision-LLM, LoRA, XAI, Grad-CAM, occlusion, fidélité des explications.
+
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% =========================================================
+\chapter{Introduction}
+\section{Contexte}
+La reconnaissance d'expressions faciales (FER) est un composant central de l'interaction humain--machine,
+de la robotique sociale et de l'analyse du comportement. Les systèmes classiques se limitent aux six ou
+sept émotions de base (colère, dégoût, peur, joie, tristesse, surprise, neutre). Dans les interactions
+réelles, cependant, une grande partie des expressions sont des \emph{mélanges} de deux émotions. Du, Tao et
+Martinez ont montré que ces expressions composées sont produites de manière reproductible et se
+décrivent par des combinaisons d'unités d'action du système FACS~\cite{du2014compound,ekman1978facs}.
+
+Ces expressions sont difficiles à classer pour trois raisons. Elles reposent sur des micro-variations
+d'AU parfois peu visibles. Deux classes proches (\emph{fearfully surprised} et \emph{happily surprised},
+par exemple) partagent une partie de leurs AU. Enfin, les classes sont fortement déséquilibrées dans les
+jeux \emph{in the wild}.
+
+\section{Problématique}
+Les Vision-LLM (BLIP-2, LLaVA, Qwen-VL, InternVL) unifient perception visuelle et génération de
+langage~\cite{li2023blip2,liu2023llava,wang2024qwen2vl,chen2024internvl}. Ils peuvent donc
+\emph{expliquer} une émotion au lieu de la réduire à un label. Rien ne garantit toutefois que
+l'explication produite soit causalement liée aux régions qui ont réellement déterminé la
+prédiction~\cite{jacovi2020faithful}. Un modèle peut écrire « sourcils levés » tout en s'appuyant sur la
+bouche. La question traitée est donc double :
+\begin{enumerate}
+  \item Comment classer de façon fiable les 14 expressions composées de RAF-CE ?
+  \item Comment s'assurer que les zones activées et les indices cités dans le texte correspondent
+        aux AU qui définissent l'expression ?
+\end{enumerate}
+
+\section{Contributions}
+\begin{itemize}
+  \item un pipeline complet en trois couches (données $\rightarrow$ modèles $\rightarrow$ interprétation),
+        reproductible sur un GPU T4 (Kaggle ou Colab) ;
+  \item un benchmark \emph{vision-only} (ResNet, ViT, Swin) contre CLIP et un Vision-LLM ;
+  \item le cadre \textbf{CEG} (\emph{Causal Emotion Grounding}), composé d'une perte d'ancrage sur les régions AU, d'une tête AU
+        et d'un terme d'intervention contrefactuelle ;
+  \item un protocole d'évaluation de la fidélité des explications textuelles, applicable à n'importe
+        quel Vision-LLM ;
+  \item une interface Streamlit « Upload $\rightarrow$ émotion composée + explication ».
+\end{itemize}
+
+% =========================================================
+\chapter{État de l'art}
+\section{Expressions composées et unités d'action}
+Le système FACS décrit le visage par des unités d'action (AU), chacune associée à un muscle ou à un
+groupe musculaire : AU1 \emph{inner brow raiser}, AU4 \emph{brow lowerer}, AU12 \emph{lip corner puller},
+etc.~\cite{ekman1978facs}. Une expression composée correspond à une combinaison d'AU issues de deux
+émotions de base. \emph{Happily surprised} associe par exemple AU12 et AU25 (joie) avec AU1, AU2 et AU26
+(surprise)~\cite{du2014compound}.
+
+RAF-DB a introduit des expressions composées en conditions réelles~\cite{li2017rafdb}. RAF-CE, construit
+par la même équipe, ajoute des annotations AU manuelles aux expressions composées, ce qui permet d'étudier
+le lien entre les motifs d'AU et ces expressions~\cite{li2023rafce}. C-EXPR-DB propose quant à lui
+des vidéos annotées en expressions composées et en AU~\cite{kollias2023cexpr}.
+
+\section{Modèles visuels de classification}
+Les réseaux convolutifs résiduels~\cite{he2016resnet} restent une référence solide. Les Vision
+Transformers~\cite{dosovitskiy2021vit} découpent l'image en patchs et modélisent les relations entre
+tokens. Swin~\cite{liu2021swin} réintroduit une hiérarchie et une attention locale par fenêtres
+décalées, bien adaptée aux détails fins du visage. Le cours (chapitre 2) présente ces trois familles comme des
+encodeurs interchangeables, à comparer à partitions, résolution et budget fixés.
+
+\section{Modèles vision--langage}
+CLIP~\cite{radford2021clip} aligne un encodeur d'image et un encodeur de texte par apprentissage
+contrastif. Il permet une classification zéro-shot par similarité avec des descriptions. BLIP-2
+relie un encodeur visuel gelé à un LLM par un Q-Former~\cite{li2023blip2}. LLaVA projette les tokens
+visuels dans l'espace d'entrée du LLM et l'affine par instructions~\cite{liu2023llava}. Qwen2-VL
+traite les images à résolution dynamique et encode leur position avec M-RoPE~\cite{wang2024qwen2vl}.
+InternVL met à l'échelle l'encodeur visuel~\cite{chen2024internvl}. L'adaptation à faible rang
+(LoRA)~\cite{hu2022lora} permet d'affiner ces modèles avec une fraction des paramètres, ce qui les rend
+utilisables sur un GPU de 16 Go.
+
+\section{Explicabilité}
+CAM~\cite{zhou2016cam} et Grad-CAM~\cite{selvaraju2017gradcam} pondèrent les cartes d'activation par
+l'importance de chaque canal pour le score de classe. Les méthodes par perturbation, comme l'occlusion
+\cite{zeiler2014visualizing} et RISE~\cite{petsiuk2018rise}, mesurent l'effet d'une modification réelle de
+l'image sur ce même score. Le test de randomisation d'Adebayo et al.~\cite{adebayo2018sanity} vérifie
+qu'une carte dépend bien des poids appris. Le \emph{pointing game}~\cite{zhang2018excitation}
+quantifie la localisation. Enfin, l'approche « right for the right reasons »~\cite{ross2017right}
+contraint directement les explications d'un modèle pendant l'entraînement. CEG s'inscrit dans cette
+lignée, en remplaçant les annotations de régions manuelles par les régions dérivées des AU.
+
+% =========================================================
+\chapter{Données}
+\section{Le jeu RAF-CE}
+RAF-CE contient des images faciales \emph{in the wild} annotées selon 14 catégories d'expressions
+composées, avec des annotations AU pour chaque visage~\cite{li2023rafce}. Les données sont fournies par
+les auteurs après signature d'un accord d'utilisation non commerciale. Elles ne sont donc ni
+redistribuées ni incluses dans le dépôt de code.
+Ses 4\,549 images proviennent de RAF-ML. Chaque image porte une seule étiquette d'expression composée,
+obtenue en associant les expressions multi-étiquettes de RAF-ML à des émotions composées, ainsi que ses
+étiquettes AU, alignées sur celles de RAF-AU. Les 14 classes sont : \emph{happily surprised} (0),
+\emph{happily disgusted} (1), \emph{sadly fearful} (2), \emph{sadly angry} (3), \emph{sadly surprised} (4),
+\emph{sadly disgusted} (5), \emph{fearfully angry} (6), \emph{fearfully surprised} (7),
+\emph{fearfully disgusted} (8), \emph{angrily surprised} (9), \emph{angrily disgusted} (10),
+\emph{disgustedly surprised} (11), \emph{happily fearful} (12) et \emph{happily sad} (13).
+Les codes AU peuvent porter les suffixes L, R, B ou T (gauche, droite, bas ou haut seulement). Nous
+conservons l'AU et ignorons la latéralité, puisque nos régions sont symétriques. Nous utilisons la
+partition officielle d'apprentissage, de validation et de test fournie avec le jeu
+(\texttt{RAFCE\_partition.txt}).
+
+\begin{figure}[h]
+  \centering
+  \fbox{\parbox[c][4.5cm][c]{0.8\linewidth}{\centering\small
+  Figure générée par le notebook : \texttt{report\_class\_distribution.png}\\(distribution des classes par partition)}}
+  \caption{Distribution des 14 classes de RAF-CE par partition.}
+  \label{fig:dist}
+\end{figure}
+
+\section{Préparation (couche 1)}
+Le script \texttt{prepare\_rafce.py} construit une table centrée sur l'image :
+\begin{center}\ttfamily path, label, split, aus\end{center}
+Il réalise les étapes suivantes :
+\begin{itemize}
+  \item \textbf{Détection et recadrage du visage} : les images alignées de RAF-CE sont utilisées directement.
+        Pour les images originales, le plus grand visage est détecté (cascade de Haar d'OpenCV) puis recadré avec
+        une marge de 25\,\%.
+  \item \textbf{Partitions} : la partition officielle (0 apprentissage, 1 test, 2 validation) est
+        conservée. La validation sert à la sélection de modèle et des hyperparamètres.
+  \item \textbf{Normalisation} : redimensionnement à $224\times224$ et normalisation ImageNet.
+  \item \textbf{Augmentation} : variations d'éclairage (\emph{ColorJitter}), petites rotations et translations
+        ($\pm10^\circ$), occlusions légères (\emph{RandomErasing}, 2 à 8\,\% de l'image) et miroir
+        horizontal. Toutes les régions faciales utilisées sont symétriques, donc le miroir ne modifie pas
+        les masques AU.
+  \item \textbf{Déséquilibre} : le F1 macro sert de critère de sélection. La perte d'entropie croisée est
+        pondérée par l'inverse des fréquences. Le Vision-LLM est entraîné avec un suréchantillonnage
+        des classes rares (\texttt{--balance}).
+\end{itemize}
+
+\section{Des unités d'action aux régions faciales}
+Chaque AU est associée à une région d'un visage aligné (tableau~\ref{tab:au}). Ces régions servent à trois
+choses : construire le masque a priori de CEG, relier les mots de l'explication à des zones de l'image, et
+mesurer l'importance de chaque zone par occlusion.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Région & AU associées & Indices textuels reconnus \\
+\midrule
+sourcils & AU1, AU2, AU4 & brow, eyebrow, forehead, frown \\
+yeux & AU5, AU7, AU43, AU45 & eye, lid, gaze, stare, squint \\
+nez & AU9 & nose, nostril \\
+joues & AU6 & cheek \\
+bouche & AU10, 12, 14, 15, 16, 20, 23--27 & mouth, lip, smile, teeth, grin, jaw \\
+menton & AU17 & chin \\
+\bottomrule
+\end{tabular}
+\caption{Correspondance AU $\rightarrow$ région faciale (\texttt{fer/au.py}).}
+\label{tab:au}
+\end{table}
+
+\paragraph{Explications de référence.} RAF-CE ne fournit pas d'explication en langage naturel. Nous en
+construisons une à partir des AU annotées, par exemple : « \emph{The person looks happily surprised: raised
+inner eyebrows, raised outer eyebrows, pulled-up lip corners (smile) and parted lips.} ». Elle sert de cible
+pour l'affinage du Vision-LLM et de référence pour BLEU et ROUGE. Une limite en découle : un score textuel
+élevé signifie que le modèle cite les bons indices faciaux, pas qu'il écrit comme un annotateur humain.
+
+% =========================================================
+\chapter{Méthodologie}
+\section{Vue d'ensemble}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.5cm and 0.6cm,
+  box/.style={draw,rounded corners,fill=ept!8,align=center,minimum height=1cm,text width=3.1cm,font=\small},
+  lay/.style={draw,dashed,rounded corners,inner sep=6pt},
+  ar/.style={-{Latex[length=2mm]},thick}]
+\node[box] (img) {Image RAF-CE\\+ AU annotées};
+\node[box,right=of img] (prep) {Recadrage, normalisation, augmentation};
+\node[box,right=of prep] (tab) {Table \texttt{path, label, split, aus}};
+\node[box,below=1.2cm of img] (vis) {ResNet / ViT / Swin\\(± CEG)};
+\node[box,right=of vis] (clip) {CLIP\\zéro-shot / sonde};
+\node[box,right=of clip] (vlm) {Qwen2-VL-2B\\zéro-shot / LoRA};
+\node[box,below=1.2cm of vis] (cam) {Grad-CAM, occlusion, randomisation};
+\node[box,right=of cam] (txt) {Indices cités, BLEU, ROUGE};
+\node[box,right=of txt] (faith) {Fidélité\\texte $\leftrightarrow$ régions};
+\draw[ar] (img)--(prep); \draw[ar] (prep)--(tab);
+\draw[ar] (tab.south) -- ++(0,-0.4) -| (vis.north);
+\draw[ar] (tab.south) -- ++(0,-0.4) -| (clip.north);
+\draw[ar] (tab.south) -- (vlm.north);
+\draw[ar] (vis)--(cam); \draw[ar] (vlm)--(faith); \draw[ar] (vlm.south) -- ++(0,-0.3) -| (txt.north);
+\begin{scope}[on background layer]
+\node[lay,fit=(img)(tab),label={[font=\scriptsize]left:{\rotatebox{90}{Couche 1}}}] {};
+\node[lay,fit=(vis)(vlm),label={[font=\scriptsize]left:{\rotatebox{90}{Couche 2}}}] {};
+\node[lay,fit=(cam)(faith),label={[font=\scriptsize]left:{\rotatebox{90}{Couche 3}}}] {};
+\end{scope}
+\end{tikzpicture}
+\caption{Pipeline en trois couches.}
+\label{fig:pipeline}
+\end{figure}
+
+\section{Baselines vision-only}
+Les trois encodeurs (ResNet-50, ViT-B/16 et Swin-T, préentraînés sur ImageNet via \texttt{timm})
+produisent une carte de caractéristiques $\mathbf{A}\in\mathbb{R}^{D\times H\times W}$. Pour le ViT,
+il s'agit des tokens de patchs remis en grille $14\times14$. Une moyenne spatiale puis une couche linéaire
+$(\mathbf{W},\mathbf{b})$ donnent les logits :
+\begin{equation}
+s_c = \frac{1}{HW}\sum_{u,v}\Big(\sum_k W_{c,k}A_k(u,v)\Big)+b_c .
+\end{equation}
+Avec cette tête, la carte d'activation de classe
+$M_c(u,v)=\sum_k W_{c,k}A_k(u,v)+b_c$ est \emph{exacte} : sa moyenne spatiale est le logit. Elle coïncide
+avec Grad-CAM pris sur la dernière carte, car le gradient moyen du canal $k$ vaut $W_{c,k}/HW$. Elle est
+aussi différentiable, ce qui permet de l'utiliser dans la perte d'entraînement. Une seconde tête linéaire
+prédit les AU en multi-label.
+
+L'entraînement utilise AdamW (taux $10^{-4}$, \emph{weight decay} 0{,}05) avec un ordonnancement
+\emph{one-cycle}, 25 époques et la précision mixte. Le meilleur modèle est choisi sur le F1 macro de
+validation.
+
+\section{Causal Emotion Grounding (CEG)}
+Soit $R_i\in\{0,1\}^{H\times W}$ l'union des régions des AU annotées de l'image $i$, et
+$M^+=\mathrm{ReLU}(M_{y_i})$ la carte positive de la classe vraie. La perte totale est
+\begin{equation}
+\mathcal{L}=\mathcal{L}_{CE}^{w}
++\lambda_g\,\underbrace{\Big(1-\frac{\sum_{u,v}M^+\odot R_i}{\sum_{u,v}M^+}\Big)}_{\mathcal{L}_{\text{ground}}}
++\lambda_{au}\,\underbrace{\mathrm{BCE}(\hat{\mathbf{a}},\mathbf{a})}_{\mathcal{L}_{AU}}
++\lambda_{c}\,\underbrace{\max\!\big(0,\,m-[s_{y}(\mathbf{A})-s_{y}(\mathbf{A}\odot(1-R_i))]\big)}_{\mathcal{L}_{\text{cf}}} .
+\end{equation}
+\begin{itemize}
+\item $\mathcal{L}_{\text{ground}}$ indique \emph{où regarder} : l'énergie de la carte doit se trouver
+      dans les zones que FACS associe aux AU de l'image.
+\item $\mathcal{L}_{AU}$ indique \emph{quoi encoder} : la représentation partagée doit permettre de
+      prédire les AU, qui servent ici de supervision partielle.
+\item $\mathcal{L}_{\text{cf}}$ est le terme \emph{interventionnel} : on efface les régions AU dans
+      l'espace des caractéristiques et on exige que le score de la classe vraie baisse d'au moins une
+      marge $m$. L'ancrage seul dit « regarde ici ». Le contrefactuel ajoute « et ce que tu regardes doit
+      réellement porter la décision ». C'est ce qui justifie le qualificatif causal : on teste l'effet
+      d'une intervention, pas seulement une corrélation spatiale.
+\end{itemize}
+Les images sans AU annotées ne contribuent qu'à $\mathcal{L}_{CE}$. Valeurs par défaut :
+$\lambda_g=0{,}5$, $\lambda_{au}=0{,}5$, $\lambda_c=0{,}1$, $m=1$. Une ablation retire chaque terme
+à tour de rôle.
+
+\begin{algorithm}[h]
+\caption{Une étape d'entraînement avec CEG}
+\KwIn{lot $(\mathbf{x},y,\mathbf{a},R)$, modèle $f$}
+$\mathbf{A}\leftarrow f_{\text{enc}}(\mathbf{x})$ ;
+$\mathbf{s}\leftarrow \mathbf{W}\,\mathrm{moy}(\mathbf{A})+\mathbf{b}$ ;
+$M\leftarrow \mathbf{W}\mathbf{A}+\mathbf{b}$\;
+$\mathcal{L}\leftarrow \mathcal{L}_{CE}^{w}(\mathbf{s},y)+\lambda_g\mathcal{L}_{\text{ground}}(M_y,R)
++\lambda_{au}\mathcal{L}_{AU}+\lambda_c\mathcal{L}_{\text{cf}}(\mathbf{A},R)$\;
+rétropropagation de $\mathcal{L}$ et mise à jour des paramètres\;
+\end{algorithm}
+
+\section{CLIP}
+CLIP ViT-L/14 est d'abord utilisé en zéro-shot. Chaque classe est représentée par la moyenne des
+embeddings de quatre gabarits (« \emph{a photo of a \{classe\} face.} », etc.), et l'image est attribuée à
+la classe la plus similaire. Une régression logistique (équilibrée par classe, $C$ choisi sur la
+validation) est ensuite entraînée sur les embeddings gelés. C'est la sonde linéaire, qui mesure ce que
+l'encodeur contient déjà.
+
+\section{Vision-LLM : Qwen2-VL-2B}
+\subsection{Choix du modèle}
+Le sujet laisse le choix entre BLIP-2, LLaVA, Qwen-VL, InternVL et CLIP. Nous retenons Qwen2-VL-2B-Instruct
+pour quatre raisons :
+\begin{itemize}
+  \item il tient avec LoRA sur un GPU T4 de 16\,Go ;
+  \item sa résolution dynamique fixe une image $224\times224$ à 64 tokens visuels, ce qui rend
+        l'entraînement rapide ;
+  \item il dispose d'un modèle de dialogue standard dans \texttt{transformers} ;
+  \item il obtient de bons résultats en description fine d'image~\cite{wang2024qwen2vl}.
+\end{itemize}
+Le code reste générique (\texttt{AutoModelForImageTextToText}). LLaVA-1.6 ou InternVL peuvent le remplacer en
+changeant seulement l'argument \texttt{--model}.
+
+\subsection{Prompt visuel}
+Le prompt suit la recommandation du sujet : il demande l'état émotionnel et les indices faciaux qui y
+contribuent, impose la liste des 14 classes et fixe le format de sortie.
+\begin{lstlisting}[language={}]
+Describe the emotional state of this person and explain which facial cues
+contribute to it (eyebrows, eyes, nose, cheeks, mouth, chin).
+Choose the expression among: <14 classes>.
+Answer in the format:
+Expression: <one class>
+Explanation: <one sentence>
+\end{lstlisting}
+
+\subsection{Affinage LoRA}
+LoRA (rang 16, $\alpha=32$, \emph{dropout} 0{,}05) est appliqué aux projections d'attention et de MLP du
+LLM, tandis que l'encodeur visuel reste gelé. La perte n'est calculée que sur les tokens de la réponse,
+le prompt étant masqué. L'entraînement dure 2 époques, avec un taux de $2\cdot10^{-4}$ et un ordonnancement
+cosinus, un lot effectif de 16 et du \emph{gradient checkpointing}. La sortie est analysée pour extraire la
+classe (correspondance la plus longue, pour distinguer \emph{surprised} de \emph{happily surprised}) et
+l'explication. Une réponse non analysable compte comme une erreur.
+
+\section{Interprétation multimodale (couche 3)}
+\paragraph{Interprétation visuelle.} Pour les modèles vision-only, nous calculons trois choses :
+\begin{itemize}
+  \item la carte Grad-CAM (exacte), superposée aux régions AU annotées ;
+  \item l'importance de chaque région par occlusion, c'est-à-dire la baisse du logit quand la région est
+        remplacée par la couleur moyenne ;
+  \item le test de randomisation, soit la corrélation de Spearman entre la carte d'origine et la carte
+        obtenue après réinitialisation de la tête. Elle doit être faible.
+\end{itemize}
+Ce protocole reprend la démarche du chapitre 2 du cours : une carte de gradient se vérifie par une
+intervention concrète sur l'image.
+
+\paragraph{Interprétation du Vision-LLM.} La carte de gradient d'un Vision-LLM dépend fortement de
+l'architecture. Nous utilisons donc une méthode par perturbation, indépendante du modèle. Le score
+expliqué est la log-probabilité moyenne de la réponse « \texttt{Expression: <classe prédite>} » sachant
+l'image et le prompt. On occulte successivement chaque région faciale, puis chaque case d'une grille
+$7\times7$, et on mesure la baisse de ce score.
+
+\paragraph{Fidélité de l'explication.} Soit $\mathcal{N}$ l'ensemble des régions citées dans le texte
+(extraction par mots-clés, tableau~\ref{tab:au}) et $\mathcal{T}_k$ les $k=|\mathcal{N}|$ régions dont
+l'occlusion fait le plus baisser le score. On définit
+\begin{equation}
+\mathrm{Fid}=\frac{|\mathcal{N}\cap\mathcal{T}_{|\mathcal{N}|}|}{|\mathcal{N}|}.
+\end{equation}
+Une explication fidèle cite les régions sur lesquelles le modèle s'appuie réellement. On mesure aussi la
+précision et le rappel des indices cités par rapport aux régions des AU annotées : le texte cite-t-il les
+bons indices au regard de la vérité terrain ?
+
+\section{Métriques}
+\begin{itemize}
+  \item \textbf{Classification} : exactitude, \textbf{F1 macro} (métrique principale, en raison du
+        déséquilibre), F1 par classe et matrice de confusion normalisée.
+  \item \textbf{Texte} : BLEU-4~\cite{papineni2002bleu} et ROUGE-L~\cite{lin2004rouge} par rapport aux
+        explications de référence dérivées des AU, plus la précision et le rappel des indices faciaux.
+  \item \textbf{Ancrage} : énergie de la carte dans les régions AU et \emph{pointing game}.
+  \item \textbf{Fidélité} : score défini ci-dessus, sur 200 images de test.
+\end{itemize}
+
+% =========================================================
+\chapter{Expériences et résultats}
+\section{Protocole}
+Tous les modèles sont évalués sur la même partition de test officielle, après sélection sur la même
+validation. Les baselines vision-only sont entraînées avec et sans CEG, avec les mêmes hyperparamètres.
+Les exécutions se font sur un GPU T4 (Kaggle) avec le notebook\\ \texttt{notebooks/fer\_ce\_pipeline.ipynb}.
+
+\section{Comparaison des modèles}
+Le tableau~\ref{tab:res} est produit automatiquement par \texttt{scripts/aggregate\_results.py} à partir
+des fichiers \texttt{runs/*/test\_metrics.json}.
+\begin{table}[h]
+\centering\scriptsize
+\input{results/results_table.tex}
+\caption{Résultats sur la partition de test de RAF-CE (valeurs en \%).}
+\label{tab:res}
+\end{table}
+
+\todo{commenter le tableau : meilleur backbone vision-only ; gain ou perte de F1 macro apporté par CEG ;
+écart entre CLIP zéro-shot et sonde linéaire ; apport du LoRA par rapport au zéro-shot du Vision-LLM}
+
+\section{Ablation de CEG}
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Variante (backbone \todo{nom}) & F1 macro & Énergie AU & Pointing \\
+\midrule
+sans CEG & & & \\
+$\mathcal{L}_{\text{ground}}$ seul & & & \\
+$\mathcal{L}_{AU}$ seul & & & \\
+sans $\mathcal{L}_{\text{cf}}$ & & & \\
+CEG complet & & & \\
+\bottomrule
+\end{tabular}
+\caption{Ablation des termes de CEG (à remplir à partir de \texttt{runs/*\_ceg\_*}).}
+\end{table}
+
+\section{Matrices de confusion}
+\todo{insérer \texttt{results/cm\_<meilleur modèle>.png} et commenter les confusions entre classes partageant
+des AU, par exemple entre deux expressions « \emph{… surprised} »}
+
+\section{Visualisations XAI}
+\todo{insérer \texttt{runs/<B>/xai/gradcam\_grid.png} et \texttt{runs/<B>\_ceg/xai/gradcam\_grid.png} côte à
+côte, puis \texttt{runs/qwen2vl\_lora/xai/vlm\_occlusion\_grid.png} ; reporter la corrélation de
+randomisation (\texttt{sanity.json})}
+
+\section{Exemples d'explications générées}
+\todo{reporter 4 à 6 exemples (bonne prédiction et fidèle ; bonne prédiction mais explication non fidèle ;
+erreur) avec les régions citées, les régions AU et le score de fidélité}
+
+% =========================================================
+\chapter{Discussion}
+\section{Ce que mesure chaque métrique}
+Le F1 macro mesure la reconnaissance. L'énergie AU et le \emph{pointing game} mesurent où le modèle
+regarde. Le rappel des indices mesure si le texte cite les bons éléments. La fidélité mesure si le texte
+décrit ce que le modèle utilise réellement. Ces mesures sont complémentaires : un modèle peut être exact
+avec des explications non fidèles, ou fidèle tout en se trompant de classe.
+
+\section{Limites}
+\begin{itemize}
+  \item Les régions sont des boîtes fixes sur des visages alignés. Des régions issues de points de repère
+        (par exemple MediaPipe Face Mesh) seraient plus précises pour des poses variées.
+  \item Les explications de référence sont générées à partir des AU. BLEU et ROUGE ne mesurent donc pas la
+        qualité linguistique, et une évaluation humaine sur un sous-ensemble reste souhaitable.
+  \item L'occlusion par couleur moyenne crée des images hors distribution. RISE ou un remplissage par
+        flou réduirait ce biais.
+  \item Le terme contrefactuel agit dans l'espace des caractéristiques, pas dans l'espace image. Il
+        teste la dépendance du classifieur aux régions, pas un vrai modèle causal structurel du visage.
+\end{itemize}
+
+\section{Perspectives}
+Plusieurs pistes prolongent ce travail : appliquer CEG directement à l'encodeur visuel du Vision-LLM
+pendant l'affinage ; remplacer les régions fixes par des cartes d'AU prédites ; comparer d'autres
+Vision-LLM (LLaVA-1.6, InternVL) avec le même protocole ; mesurer le CLIPScore~\cite{hessel2021clipscore}
+entre l'image et l'explication.
+
+% =========================================================
+\chapter{Conclusion}
+Ce projet propose un pipeline complet de reconnaissance et d'explication des expressions faciales composées.
+Il couvre la préparation de RAF-CE, des baselines visuelles, CLIP et un Vision-LLM affiné par LoRA. Le cadre CEG
+exploite les annotations AU pour contraindre l'ancrage des prédictions et pour vérifier, par
+intervention, que les régions citées portent réellement la décision.
+\todo{résumer les résultats chiffrés principaux une fois les entraînements terminés}
+
+% =========================================================
+\appendix
+\chapter[Validation synthétique]{Validation du code sur données synthétiques}
+Avant les entraînements sur GPU, le pipeline a été vérifié sur CPU avec \texttt{scripts/smoke\_test.py}.
+Ce script génère des visages schématiques dont la classe dépend des sourcils et de la bouche, et ajoute
+dans l'apprentissage un carré de couleur qui constitue un indice parasite. Il entraîne ensuite ResNet-18
+et ViT-Tiny sans préentraînement, avec et sans CEG. Cette étape vérifie seulement que le code s'exécute
+de bout en bout (entraînement, CEG, XAI, agrégation). Elle ne dit rien des performances sur RAF-CE.
+Le fine-tuning LoRA et l'évaluation du Vision-LLM ont été testés de la même manière, sur un modèle
+Qwen2-VL miniature initialisé aléatoirement.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\linewidth]{img/smoke_gradcam.png}
+\caption{Sortie de \texttt{make\_xai.py} sur les données synthétiques : image, Grad-CAM avec les régions
+AU (vert) et baisse du logit par région occultée.}
+\end{figure}
+
+\chapter{Organisation du code}
+\begin{lstlisting}[language={}]
+fer/au.py            AU -> régions, indices textuels, masques
+fer/data.py          dataset, augmentations, poids de classes
+fer/models.py        ResNet / ViT / Swin + CAM exacte + tête AU
+fer/ceg.py           pertes d'ancrage, AU et contrefactuelle
+fer/xai.py           CAM, occlusion, test de randomisation
+fer/vlm.py           prompt, encodage, génération, occlusion pour Vision-LLM
+fer/metrics.py       F1 macro, BLEU, ROUGE, indices, fidélité
+scripts/*.py         préparation, entraînement, évaluation, figures
+app/streamlit_app.py interface Upload -> émotion + explication
+\end{lstlisting}
+
+% =========================================================
+\begin{thebibliography}{99}
+\bibitem{adebayo2018sanity} J. Adebayo, J. Gilmer, M. Muelly, I. Goodfellow, M. Hardt, B. Kim. Sanity checks for saliency maps. \emph{NeurIPS}, 2018.
+\bibitem{chen2024internvl} Z. Chen et al. InternVL: Scaling up vision foundation models and aligning for generic visual-linguistic tasks. \emph{CVPR}, 2024.
+\bibitem{dosovitskiy2021vit} A. Dosovitskiy et al. An image is worth 16x16 words: Transformers for image recognition at scale. \emph{ICLR}, 2021.
+\bibitem{du2014compound} S. Du, Y. Tao, A. M. Martinez. Compound facial expressions of emotion. \emph{PNAS}, 111(15), 2014.
+\bibitem{ekman1978facs} P. Ekman, W. V. Friesen. \emph{Facial Action Coding System}. Consulting Psychologists Press, 1978.
+\bibitem{he2016resnet} K. He, X. Zhang, S. Ren, J. Sun. Deep residual learning for image recognition. \emph{CVPR}, 2016.
+\bibitem{hessel2021clipscore} J. Hessel, A. Holtzman, M. Forbes, R. Le Bras, Y. Choi. CLIPScore: A reference-free evaluation metric for image captioning. \emph{EMNLP}, 2021.
+\bibitem{hu2022lora} E. J. Hu et al. LoRA: Low-rank adaptation of large language models. \emph{ICLR}, 2022.
+\bibitem{jacovi2020faithful} A. Jacovi, Y. Goldberg. Towards faithfully interpretable NLP systems: How should we define and evaluate faithfulness? \emph{ACL}, 2020.
+\bibitem{kollias2023cexpr} D. Kollias. Multi-label compound expression recognition: C-EXPR database \& network. \emph{CVPR}, 2023.
+\bibitem{li2023blip2} J. Li, D. Li, S. Savarese, S. Hoi. BLIP-2: Bootstrapping language-image pre-training with frozen image encoders and large language models. \emph{ICML}, 2023.
+\bibitem{li2017rafdb} S. Li, W. Deng, J. Du. Reliable crowdsourcing and deep locality-preserving learning for expression recognition in the wild. \emph{CVPR}, 2017.
+\bibitem{li2023rafce} X. Li, W. Deng, S. Li, Y. Li. Compound expression recognition in-the-wild with AU-assisted meta multi-task learning. \emph{CVPR Workshops}, 2023.
+\bibitem{lin2004rouge} C.-Y. Lin. ROUGE: A package for automatic evaluation of summaries. \emph{ACL Workshop Text Summarization Branches Out}, 2004.
+\bibitem{liu2023llava} H. Liu, C. Li, Q. Wu, Y. J. Lee. Visual instruction tuning. \emph{NeurIPS}, 2023.
+\bibitem{liu2021swin} Z. Liu et al. Swin Transformer: Hierarchical vision transformer using shifted windows. \emph{ICCV}, 2021.
+\bibitem{papineni2002bleu} K. Papineni, S. Roukos, T. Ward, W.-J. Zhu. BLEU: a method for automatic evaluation of machine translation. \emph{ACL}, 2002.
+\bibitem{petsiuk2018rise} V. Petsiuk, A. Das, K. Saenko. RISE: Randomized input sampling for explanation of black-box models. \emph{BMVC}, 2018.
+\bibitem{radford2021clip} A. Radford et al. Learning transferable visual models from natural language supervision. \emph{ICML}, 2021.
+\bibitem{ross2017right} A. S. Ross, M. C. Hughes, F. Doshi-Velez. Right for the right reasons: Training differentiable models by constraining their explanations. \emph{IJCAI}, 2017.
+\bibitem{selvaraju2017gradcam} R. R. Selvaraju et al. Grad-CAM: Visual explanations from deep networks via gradient-based localization. \emph{ICCV}, 2017.
+\bibitem{wang2024qwen2vl} P. Wang et al. Qwen2-VL: Enhancing vision-language model's perception of the world at any resolution. \emph{arXiv:2409.12191}, 2024.
+\bibitem{zeiler2014visualizing} M. D. Zeiler, R. Fergus. Visualizing and understanding convolutional networks. \emph{ECCV}, 2014.
+\bibitem{zhang2018excitation} J. Zhang, S. A. Bargal, Z. Lin, J. Brandt, X. Shen, S. Sclaroff. Top-down neural attention by excitation backprop. \emph{IJCV}, 126, 2018.
+\bibitem{zhou2016cam} B. Zhou, A. Khosla, A. Lapedriza, A. Oliva, A. Torralba. Learning deep features for discriminative localization. \emph{CVPR}, 2016.
+\end{thebibliography}
+
+\end{document}

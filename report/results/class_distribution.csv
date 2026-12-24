@@ -1,0 +1,15 @@
+label,test,train,val
+angrily disgusted,194,582,201
+angrily surprised,44,124,42
+disgustedly surprised,37,108,32
+fearfully angry,43,120,32
+fearfully disgusted,6,24,6
+fearfully surprised,113,352,138
+happily disgusted,54,171,54
+happily fearful,1,6,4
+happily sad,8,17,4
+happily surprised,126,394,156
+sadly angry,44,136,50
+sadly disgusted,178,495,162
+sadly fearful,36,109,26
+sadly surprised,25,71,24

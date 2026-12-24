@@ -1,0 +1,13 @@
+data/
+runs/
+smoke/
+*.pt
+__pycache__/
+report/*.aux
+report/*.log
+report/*.toc
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+RAF-CE/
+logs/
